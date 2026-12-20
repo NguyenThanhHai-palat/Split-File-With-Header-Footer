@@ -1,0 +1,7 @@
+{
+  "name": "split-file-with-hf",
+  "version": "1.0.0",
+  "description": "Split and merge files with custom head/tail marker bytes",
+  "main": "index.js",
+  "license": "MIT"
+}
