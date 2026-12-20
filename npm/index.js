@@ -1,27 +1,16 @@
-#!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
-const rl = require('readline');
 
-const DEF_HEAD = Buffer.from([0x7A, 0xE4]); // default
-const DEF_TAIL = Buffer.from([0xA7, 0x4E]); // default
+const DEF_HEAD = Buffer.from([0x7A, 0xE4, 0x0F]); //default
+const DEF_TAIL = Buffer.from([0xA7, 0x4E, 0xF0]); //default
 const BUF_SIZE = 1024 * 1024;
 
-const arg = (i) => {
-    const s = (process.argv[i] || '').replace(/^[\s"']+|[\s"']+$/g, '');
-    return s === '-' ? '' : s;
-};
-
-const ask = (q) => new Promise((res) => {
-    const r = rl.createInterface({ input: process.stdin, output: process.stdout });
-    r.question(`${q}: `, (a) => (r.close(), res(a.trim())));
-});
-
-const loadKey = (p, def) => {
-    if (!p) return def;
-    const { size } = fs.statSync(p);
-    if (size === 0 || size > BUF_SIZE) throw new Error(`Key must be 1B - 1MB: ${p}`);
-    return fs.readFileSync(p);
+const loadKey = (key, def) => {
+    if (!key) return def;
+    if (Buffer.isBuffer(key)) return key;
+    const { size } = fs.statSync(key);
+    if (size === 0 || size > BUF_SIZE) throw new Error(`Key must be 1B - 1MB: ${key}`);
+    return fs.readFileSync(key);
 };
 
 const baseFromPart = (p) => {
@@ -32,11 +21,18 @@ const baseFromPart = (p) => {
 const resolveOut = (src, out, def) =>
     !out ? def : (out.includes('/') || out.includes('\\') ? out : path.join(path.dirname(src), out));
 
-function split(src, outBase, chunkBytes, head, tail) {
-    const size = fs.statSync(src).size;
+function split(file, opts = {}) {
+    const size = fs.statSync(file).size;
     if (!size) throw new Error('Source file is empty');
 
-    const inFd = fs.openSync(src, 'r');
+    const head = loadKey(opts.head, DEF_HEAD);
+    const tail = loadKey(opts.tail, DEF_TAIL);
+    const mb = opts.sizeMb || 12;
+    if (mb <= 0) throw new Error('sizeMb must be > 0');
+
+    const chunkBytes = mb * BUF_SIZE;
+    const outBase = resolveOut(file, opts.out, file);
+    const inFd = fs.openSync(file, 'r');
     const buf = Buffer.allocUnsafe(BUF_SIZE);
     let offset = 0, parts = 0;
 
@@ -54,10 +50,21 @@ function split(src, outBase, chunkBytes, head, tail) {
             fs.closeSync(outFd);
         }
     } finally { fs.closeSync(inFd); }
-    return parts;
+
+    return { parts, outBase };
 }
 
-function merge(base, outPath, head, tail) {
+function merge(file, opts = {}) {
+    const head = loadKey(opts.head, DEF_HEAD);
+    const tail = loadKey(opts.tail, DEF_TAIL);
+    const fromPart = baseFromPart(file);
+    const base = fromPart || file;
+    const outPath = resolveOut(base, opts.out, fromPart ? base : `${base}.merged`);
+
+    if (!opts.overwrite && fs.existsSync(outPath)) {
+        throw new Error(`File exists: ${outPath}`);
+    }
+
     const outFd = fs.openSync(outPath, 'w');
     const buf = Buffer.allocUnsafe(BUF_SIZE);
     const hs = head.length, ts = tail.length;
@@ -92,41 +99,7 @@ function merge(base, outPath, head, tail) {
         throw e;
     }
     fs.closeSync(outFd);
-    return parts;
+    return { parts, outPath };
 }
 
-(async () => {
-    const mode = Number(process.argv[2]);
-    const file = arg(3);
-    if ((mode !== 0 && mode !== 1) || !file) {
-        console.log('Error: invalid mode or missing file');
-        process.exit(1);
-    }
-
-    try {
-        const head = loadKey(arg(4), DEF_HEAD);
-        const tail = loadKey(arg(5), DEF_TAIL);
-
-        if (mode === 0) {
-            const mb = parseInt(arg(6) || '12', 10);
-            if (!mb || mb <= 0) throw new Error('size_mb must be > 0');
-            const outBase = resolveOut(file, arg(7), file);
-            const parts = split(file, outBase, mb * BUF_SIZE, head, tail);
-            console.log(`Done: split into ${parts} parts (${outBase}-1.path ... ${outBase}-${parts}.path)`);
-        } else {
-            const fromPart = baseFromPart(file);
-            const base = fromPart || file;
-            const outPath = resolveOut(base, arg(7), fromPart ? base : `${base}.merged`);
-
-            if (fs.existsSync(outPath)) {
-                const ans = await ask(`File exists: ${outPath}. Overwrite? (y/N)`);
-                if (ans.toLowerCase() !== 'y') return console.log('Cancelled.');
-            }
-            const parts = merge(base, outPath, head, tail);
-            console.log(`Done: merged ${parts} parts -> ${outPath}`);
-        }
-    } catch (e) {
-        console.log(`Error: ${e.message}`);
-        process.exit(1);
-    }
-})();
+module.exports = { split, merge, DEF_HEAD, DEF_TAIL };
